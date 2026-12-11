@@ -9,7 +9,18 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import time
 import yfinance as yf
+
+try:
+    from curl_cffi import requests as _cr
+    SESSION = _cr.Session(impersonate="chrome")
+except Exception:
+    SESSION = None
+
+
+def ticker_obj(t):
+    return yf.Ticker(t, session=SESSION) if SESSION else yf.Ticker(t)
 
 GREEN, RED, AMBER, GREY = "#30d158", "#ff453a", "#ffd60a", "#98989f"
 
@@ -44,7 +55,7 @@ currency = {"NS": "INR", "BO": "INR", "L": "GBP"}.get(suffix, "USD")
 
 @st.cache_data(ttl=900)
 def load(t, p):
-    stock = yf.Ticker(t)
+    stock = ticker_obj(t)
     hist = stock.history(period=p)
     info = stock.info
     fcf = stock.cashflow.loc["Free Cash Flow"].dropna().sort_index()
@@ -165,47 +176,43 @@ peers_in = st.text_input(
     else "AAPL, MSFT, GOOGL")
 
 
-@st.cache_data(ttl=900)
+@st.cache_data(ttl=21600)
 def comps(tickers):
     rows = []
     for t in tickers:
-        s = yf.Ticker(t)
-        i = s.info
+        s = ticker_obj(t)
         try:
             fi = s.fast_info
             price_t, mktcap_t = fi.last_price, fi.market_cap
         except Exception:
-            price_t = i.get("currentPrice")
-            mktcap_t = i.get("marketCap")
+            price_t = mktcap_t = None
         pe = ev_ebitda = ps = roe = None
-        try:
-            inc, bal = s.income_stmt, s.balance_sheet
-            net = float(inc.loc["Net Income"].dropna().iloc[0])
-            rev_t = float(inc.loc["Operating Revenue"].dropna().iloc[0])
-            ebitda = float(inc.loc["Normalized EBITDA"].dropna().iloc[0])
-            net_debt = float(bal.loc["Net Debt"].dropna().iloc[0])
-            equity = float(bal.loc["Stockholders Equity"].dropna().iloc[0])
-            if mktcap_t and net:
-                pe = round(mktcap_t / net, 1)
-            if mktcap_t and ebitda:
-                ev_ebitda = round((mktcap_t + net_debt) / ebitda, 1)
-            if mktcap_t and rev_t:
-                ps = round(mktcap_t / rev_t, 2)
-            if equity:
-                roe = round(net / equity * 100, 1)
-        except Exception:
-            pass
+        for attempt in range(3):
+            try:
+                inc, bal = s.income_stmt, s.balance_sheet
+                net = float(inc.loc["Net Income"].dropna().iloc[0])
+                rev_t = float(inc.loc["Operating Revenue"].dropna().iloc[0])
+                ebitda = float(inc.loc["Normalized EBITDA"].dropna().iloc[0])
+                net_debt = float(bal.loc["Net Debt"].dropna().iloc[0])
+                equity = float(bal.loc["Stockholders Equity"].dropna().iloc[0])
+                if mktcap_t and net:
+                    pe = round(mktcap_t / net, 1)
+                if mktcap_t and ebitda:
+                    ev_ebitda = round((mktcap_t + net_debt) / ebitda, 1)
+                if mktcap_t and rev_t:
+                    ps = round(mktcap_t / rev_t, 2)
+                if equity:
+                    roe = round(net / equity * 100, 1)
+                break
+            except Exception:
+                time.sleep(2 * (attempt + 1))
         rows.append({
             "Ticker": t,
-            "Company": i.get("shortName") or t,
             "Price": round(price_t, 2) if price_t else None,
             "Mkt cap (bn)": round(mktcap_t / 1e9) if mktcap_t else None,
-            "P/E": pe or (round(i["trailingPE"], 1)
-                          if i.get("trailingPE") else None),
-            "EV/EBITDA": ev_ebitda,
-            "P/S": ps,
-            "ROE %": roe,
+            "P/E": pe, "EV/EBITDA": ev_ebitda, "P/S": ps, "ROE %": roe,
         })
+        time.sleep(0.5)
     return pd.DataFrame(rows)
 
 

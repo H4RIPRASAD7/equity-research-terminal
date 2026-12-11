@@ -4,3 +4,4 @@ yfinance
 matplotlib
 streamlit
 plotly
+curl_cffi
