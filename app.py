@@ -190,22 +190,47 @@ def comps(tickers):
         for attempt in range(3):
             try:
                 inc, bal = s.income_stmt, s.balance_sheet
-                net = float(inc.loc["Net Income"].dropna().iloc[0])
-                rev_t = float(inc.loc["Operating Revenue"].dropna().iloc[0])
-                ebitda = float(inc.loc["Normalized EBITDA"].dropna().iloc[0])
-                net_debt = float(bal.loc["Net Debt"].dropna().iloc[0])
-                equity = float(bal.loc["Stockholders Equity"].dropna().iloc[0])
+                def val(df, *names):
+                    for n in names:
+                        if n in df.index:
+                            v = df.loc[n].dropna()
+                            if len(v):
+                                return float(v.iloc[0])
+                    return None
+                net = val(inc, "Net Income", "Net Income Common Stockholders")
+                rev_t = val(inc, "Operating Revenue", "Total Revenue")
+                ebitda = val(inc, "Normalized EBITDA", "EBITDA", "EBIT")
+                net_debt = val(bal, "Net Debt")
+                if net_debt is None:
+                    td = val(bal, "Total Debt") or 0
+                    cash_t = val(bal, "Cash And Cash Equivalents",
+                                 "Cash Cash Equivalents And Short "
+                                 "Term Investments") or 0
+                    net_debt = td - cash_t
+                equity = val(bal, "Stockholders Equity",
+                             "Common Stock Equity")
                 if mktcap_t and net:
                     pe = round(mktcap_t / net, 1)
                 if mktcap_t and ebitda:
                     ev_ebitda = round((mktcap_t + net_debt) / ebitda, 1)
                 if mktcap_t and rev_t:
                     ps = round(mktcap_t / rev_t, 2)
-                if equity:
+                if net and equity:
                     roe = round(net / equity * 100, 1)
+                # sanity bounds: some companies report statements in a
+                # different currency (e.g. INFY in USD) — null implausible
+                # multiples rather than show wrong numbers; ROE is
+                # unit-free and always valid
+                if pe is not None and not 1 < pe < 300:
+                    pe = None
+                if ev_ebitda is not None and not 0 < ev_ebitda < 100:
+                    ev_ebitda = None
+                if ps is not None and not 0.05 < ps < 100:
+                    ps = None
                 break
             except Exception:
-                time.sleep(2 * (attempt + 1))
+                pass
+            time.sleep(2 * (attempt + 1))
         rows.append({
             "Ticker": t,
             "Price": round(price_t, 2) if price_t else None,
