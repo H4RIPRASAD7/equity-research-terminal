@@ -48,6 +48,20 @@ def load(t, p):
     hist = stock.history(period=p)
     info = stock.info
     fcf = stock.cashflow.loc["Free Cash Flow"].dropna().sort_index()
+    try:
+        fi = stock.fast_info
+        info["_mktcap"] = fi.market_cap
+        info["_shares"] = fi.shares
+        info["_yhigh"], info["_ylow"] = fi.year_high, fi.year_low
+    except Exception:
+        pass
+    try:
+        inc, bal = stock.income_stmt, stock.balance_sheet
+        info["_net_income"] = float(inc.loc["Net Income"].dropna().iloc[0])
+        info["_ebitda"] = float(inc.loc["Normalized EBITDA"].dropna().iloc[0])
+        info["_net_debt"] = float(bal.loc["Net Debt"].dropna().iloc[0])
+    except Exception:
+        pass
     return hist, info, fcf
 
 
@@ -97,15 +111,19 @@ fig.update_layout(template="plotly_dark", paper_bgcolor="#000000",
                   hovermode="x unified")
 st.plotly_chart(fig, use_container_width=True)
 
+mktcap = info.get("_mktcap") or info.get("marketCap") or 0
+pe = info.get("trailingPE") or (
+    mktcap / info["_net_income"] if info.get("_net_income") else None)
+ev_ebitda = info.get("enterpriseToEbitda") or (
+    (mktcap + info.get("_net_debt", 0)) / info["_ebitda"]
+    if info.get("_ebitda") else None)
 m = st.columns(5)
-m[0].metric("Market cap", f"{info.get('marketCap', 0)/1e9:,.0f} bn")
-m[1].metric("P/E (trailing)", f"{info.get('trailingPE') or float('nan'):.1f}x")
-m[2].metric("EV/EBITDA",
-            f"{info.get('enterpriseToEbitda') or float('nan'):.1f}x")
-m[3].metric("Beta", f"{info.get('beta') or float('nan'):.2f}")
-m[4].metric("52w range",
-            f"{info.get('fiftyTwoWeekLow', 0):,.0f} – "
-            f"{info.get('fiftyTwoWeekHigh', 0):,.0f}")
+m[0].metric("Market cap", f"{mktcap/1e9:,.0f} bn" if mktcap else "n/a")
+m[1].metric("P/E (trailing)", f"{pe:.1f}x" if pe else "n/a")
+m[2].metric("EV/EBITDA", f"{ev_ebitda:.1f}x" if ev_ebitda else "n/a")
+m[3].metric("Beta", f"{info['beta']:.2f}" if info.get("beta") else "n/a")
+yl, yh = info.get("_ylow"), info.get("_yhigh")
+m[4].metric("52w range", f"{yl:,.0f} – {yh:,.0f}" if yl and yh else "n/a")
 
 st.divider()
 st.subheader("DCF valuation")
@@ -117,8 +135,8 @@ tg = d2.slider("Terminal growth %", 0.0, 6.0, 3.0, 0.25) / 100
 fcf_g = d3.slider("FCF growth (5y) %", -5.0, 25.0, 8.0, 0.5) / 100
 
 base_fcf = float(fcf.iloc[-1])
-shares = info.get("sharesOutstanding") or (
-    info["marketCap"] / price if info.get("marketCap") and price else 0)
+shares = info.get("_shares") or info.get("sharesOutstanding") or (
+    mktcap / price if mktcap and price else 0)
 pv, proj = 0.0, []
 for i in range(1, 6):
     cf = base_fcf * (1 + fcf_g) ** i
@@ -151,7 +169,14 @@ peers_in = st.text_input(
 def comps(tickers):
     rows = []
     for t in tickers:
-        i = yf.Ticker(t).info
+        s = yf.Ticker(t)
+        i = s.info
+        try:
+            fi = s.fast_info
+            i.setdefault("currentPrice", fi.last_price)
+            i.setdefault("marketCap", fi.market_cap)
+        except Exception:
+            pass
         rows.append({
             "Ticker": t,
             "Company": i.get("shortName") or t,
