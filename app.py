@@ -173,22 +173,38 @@ def comps(tickers):
         i = s.info
         try:
             fi = s.fast_info
-            i.setdefault("currentPrice", fi.last_price)
-            i.setdefault("marketCap", fi.market_cap)
+            price_t, mktcap_t = fi.last_price, fi.market_cap
+        except Exception:
+            price_t = i.get("currentPrice")
+            mktcap_t = i.get("marketCap")
+        pe = ev_ebitda = ps = roe = None
+        try:
+            inc, bal = s.income_stmt, s.balance_sheet
+            net = float(inc.loc["Net Income"].dropna().iloc[0])
+            rev_t = float(inc.loc["Operating Revenue"].dropna().iloc[0])
+            ebitda = float(inc.loc["Normalized EBITDA"].dropna().iloc[0])
+            net_debt = float(bal.loc["Net Debt"].dropna().iloc[0])
+            equity = float(bal.loc["Stockholders Equity"].dropna().iloc[0])
+            if mktcap_t and net:
+                pe = round(mktcap_t / net, 1)
+            if mktcap_t and ebitda:
+                ev_ebitda = round((mktcap_t + net_debt) / ebitda, 1)
+            if mktcap_t and rev_t:
+                ps = round(mktcap_t / rev_t, 2)
+            if equity:
+                roe = round(net / equity * 100, 1)
         except Exception:
             pass
         rows.append({
             "Ticker": t,
             "Company": i.get("shortName") or t,
-            "Price": i.get("currentPrice"),
-            "Mkt cap (bn)": round((i.get("marketCap") or 0) / 1e9),
-            "P/E": round(i["trailingPE"], 1) if i.get("trailingPE") else None,
-            "EV/EBITDA": round(i["enterpriseToEbitda"], 1)
-                         if i.get("enterpriseToEbitda") else None,
-            "P/S": round(i["priceToSalesTrailing12Months"], 2)
-                   if i.get("priceToSalesTrailing12Months") else None,
-            "ROE %": round(i["returnOnEquity"] * 100, 1)
-                     if i.get("returnOnEquity") else None,
+            "Price": round(price_t, 2) if price_t else None,
+            "Mkt cap (bn)": round(mktcap_t / 1e9) if mktcap_t else None,
+            "P/E": pe or (round(i["trailingPE"], 1)
+                          if i.get("trailingPE") else None),
+            "EV/EBITDA": ev_ebitda,
+            "P/S": ps,
+            "ROE %": roe,
         })
     return pd.DataFrame(rows)
 
