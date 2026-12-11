@@ -1,0 +1,178 @@
+"""Equity Research Terminal — Streamlit app.
+
+Live price chart (Apple Stocks style), DCF valuation with adjustable
+WACC / terminal growth, and peer comps. Any listed ticker.
+
+Run: streamlit run app.py
+"""
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+import yfinance as yf
+
+GREEN, RED, AMBER, GREY = "#30d158", "#ff453a", "#ffd60a", "#98989f"
+
+st.set_page_config(page_title="Equity Research Terminal", layout="wide",
+                   page_icon="📊")
+st.markdown("""
+<style>
+  .block-container {padding-top: 1.6rem; max-width: 100%;
+                    padding-left: 3rem; padding-right: 3rem;}
+  h1 {font-size: 2.4rem !important; letter-spacing: -0.02em;}
+  [data-testid="stMetric"] {
+      background: #1c1c1e; border: 1px solid #2c2c2e;
+      border-radius: 16px; padding: 18px 20px;}
+  [data-testid="stMetricLabel"] {color: #98989f;}
+  [data-testid="stMetricValue"] {font-size: 1.9rem; font-weight: 700;}
+  hr {border-color: #2c2c2e;}
+</style>
+""", unsafe_allow_html=True)
+
+st.title("📊 Equity Research Terminal")
+st.caption("Live price · DCF valuation · peer comps — for any listed company.")
+
+c1, c2 = st.columns([3, 1])
+ticker = c1.text_input("Ticker", "RELIANCE.NS",
+                       help="e.g. RELIANCE.NS, TCS.NS, AAPL, LLOY.L")
+period = c2.selectbox("Chart period",
+                      ["1mo", "3mo", "6mo", "1y", "2y", "5y"], index=3)
+tk = ticker.strip().upper()
+suffix = tk.rsplit(".", 1)[-1] if "." in tk else ""
+currency = {"NS": "INR", "BO": "INR", "L": "GBP"}.get(suffix, "USD")
+
+
+@st.cache_data(ttl=900)
+def load(t, p):
+    stock = yf.Ticker(t)
+    hist = stock.history(period=p)
+    info = stock.info
+    fcf = stock.cashflow.loc["Free Cash Flow"].dropna().sort_index()
+    return hist, info, fcf
+
+
+try:
+    hist, info, fcf = load(tk, period)
+    if hist.empty:
+        raise ValueError("no price data")
+except Exception as e:
+    st.error(f"Could not load {tk}: {e}")
+    st.stop()
+
+name = info.get("longName") or info.get("shortName") or tk
+price = float(hist.Close.iloc[-1])
+chg = price / float(hist.Close.iloc[0]) - 1
+col = GREEN if chg >= 0 else RED
+st.markdown(
+    f"<div style='font-size:1.6rem;font-weight:700'>{name}</div>"
+    f"<div style='font-size:3.2rem;font-weight:800;line-height:1.05'>"
+    f"{price:,.2f} <span style='font-size:1.4rem;color:{GREY}'>"
+    f"{currency}</span></div>"
+    f"<div style='font-size:1.25rem;font-weight:700;color:{col}'>"
+    f"{chg:+.2%} <span style='color:{GREY};font-weight:400'>"
+    f"past {period} · {tk}</span></div>", unsafe_allow_html=True)
+st.write("")
+
+fig = go.Figure()
+rgb = tuple(int(col[i:i + 2], 16) for i in (1, 3, 5))
+fig.add_scatter(x=hist.index, y=hist.Close, fill="tozeroy",
+                fillcolor=f"rgba{rgb + (0.18,)}", line=dict(width=0),
+                hoverinfo="skip", showlegend=False)
+fig.add_scatter(x=hist.index, y=hist.Close, mode="lines",
+                line=dict(color=col, width=3, shape="spline",
+                          smoothing=0.5),
+                hovertemplate="%{x|%d %b %Y}: %{y:,.2f}<extra></extra>",
+                showlegend=False)
+fig.add_scatter(x=[hist.index[-1]], y=[price], mode="markers",
+                marker=dict(size=11, color=col,
+                            line=dict(color="#ffffff", width=2)),
+                hoverinfo="skip", showlegend=False)
+fig.update_layout(template="plotly_dark", paper_bgcolor="#000000",
+                  plot_bgcolor="#000000", height=460,
+                  xaxis=dict(gridcolor="#1c1c1e", tickfont=dict(size=13)),
+                  yaxis=dict(gridcolor="#2c2c2e", tickfont=dict(size=13),
+                             range=[hist.Close.min() * 0.97,
+                                    hist.Close.max() * 1.02]),
+                  margin=dict(l=10, r=10, t=20, b=10),
+                  hovermode="x unified")
+st.plotly_chart(fig, use_container_width=True)
+
+m = st.columns(5)
+m[0].metric("Market cap", f"{info.get('marketCap', 0)/1e9:,.0f} bn")
+m[1].metric("P/E (trailing)", f"{info.get('trailingPE') or float('nan'):.1f}x")
+m[2].metric("EV/EBITDA",
+            f"{info.get('enterpriseToEbitda') or float('nan'):.1f}x")
+m[3].metric("Beta", f"{info.get('beta') or float('nan'):.2f}")
+m[4].metric("52w range",
+            f"{info.get('fiftyTwoWeekLow', 0):,.0f} – "
+            f"{info.get('fiftyTwoWeekHigh', 0):,.0f}")
+
+st.divider()
+st.subheader("DCF valuation")
+st.caption("Projects the latest free cash flow, discounts at WACC, "
+           "adds Gordon-growth terminal value. Drag the assumptions.")
+d1, d2, d3 = st.columns(3)
+wacc = d1.slider("WACC %", 5.0, 18.0, 10.0, 0.25) / 100
+tg = d2.slider("Terminal growth %", 0.0, 6.0, 3.0, 0.25) / 100
+fcf_g = d3.slider("FCF growth (5y) %", -5.0, 25.0, 8.0, 0.5) / 100
+
+base_fcf = float(fcf.iloc[-1])
+shares = info.get("sharesOutstanding") or (
+    info["marketCap"] / price if info.get("marketCap") and price else 0)
+pv, proj = 0.0, []
+for i in range(1, 6):
+    cf = base_fcf * (1 + fcf_g) ** i
+    pv += cf / (1 + wacc) ** i
+    proj.append(cf / 1e9)
+terminal = base_fcf * (1 + fcf_g) ** 5 * (1 + tg) / max(wacc - tg, 0.005)
+pv += terminal / (1 + wacc) ** 5
+implied = pv / shares if shares else float("nan")
+upside = implied / price - 1 if shares else float("nan")
+
+v = st.columns(4)
+v[0].metric("Latest FCF", f"{base_fcf/1e9:,.0f} bn {currency}")
+v[1].metric("Enterprise value (DCF)", f"{pv/1e9:,.0f} bn {currency}")
+v[2].metric("Implied price", f"{implied:,.2f} {currency}")
+v[3].metric("Implied upside", f"{upside:+.1%}",
+            "vs current price", delta_color="off")
+st.caption("Simplified DCF: single-stage FCF growth, no net-debt bridge. "
+           "Sensitivity to WACC/terminal growth is the point — "
+           "not a price target.")
+
+st.divider()
+st.subheader("Peer comps")
+peers_in = st.text_input(
+    "Peer tickers (comma separated)",
+    "TCS.NS, INFY.NS, HDFCBANK.NS" if suffix in ("NS", "BO")
+    else "AAPL, MSFT, GOOGL")
+
+
+@st.cache_data(ttl=900)
+def comps(tickers):
+    rows = []
+    for t in tickers:
+        i = yf.Ticker(t).info
+        rows.append({
+            "Ticker": t,
+            "Company": i.get("shortName") or t,
+            "Price": i.get("currentPrice"),
+            "Mkt cap (bn)": round((i.get("marketCap") or 0) / 1e9),
+            "P/E": round(i["trailingPE"], 1) if i.get("trailingPE") else None,
+            "EV/EBITDA": round(i["enterpriseToEbitda"], 1)
+                         if i.get("enterpriseToEbitda") else None,
+            "P/S": round(i["priceToSalesTrailing12Months"], 2)
+                   if i.get("priceToSalesTrailing12Months") else None,
+            "ROE %": round(i["returnOnEquity"] * 100, 1)
+                     if i.get("returnOnEquity") else None,
+        })
+    return pd.DataFrame(rows)
+
+
+peers = [p.strip().upper() for p in peers_in.split(",") if p.strip()]
+try:
+    table = comps(tuple([tk] + [p for p in peers if p != tk]))
+    st.dataframe(table, use_container_width=True, hide_index=True)
+except Exception as e:
+    st.warning(f"Comps unavailable: {e}")
+st.caption("Source: Yahoo Finance. Descriptive research tool — "
+           "not investment advice.")
